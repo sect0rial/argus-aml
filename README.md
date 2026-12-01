@@ -8,7 +8,7 @@ as MCP tools.
 npx argus-aml init
 ```
 
-It starts you on a sandbox key. Sandbox results are invented, cost nothing, and need no account.
+You need Node.js 18 or newer (`node -v` to check; get it at https://nodejs.org). It starts you on a sandbox key. Sandbox results are invented, cost nothing, and need no account.
 
 ## What this script does
 
@@ -26,12 +26,18 @@ Exactly this, and nothing else:
    | Codex      | `~/.codex/` exists         | `[mcp_servers.argus]` in `~/.codex/config.toml`     |
    | Windsurf   | `~/.codeium/windsurf/`     | `argus` entry in `~/.codeium/windsurf/mcp_config.json` |
    | Gemini CLI | `~/.gemini/` exists        | `argus` entry in `~/.gemini/settings.json`          |
+   | Claude desktop app | its config folder exists | `argus` entry in `claude_desktop_config.json`, which runs `~/.config/argus/bridge.js` |
+
+   The Claude desktop app runs MCP servers as local programs, so for it the script copies
+   [`bin/bridge.js`](bin/bridge.js) (about 120 lines, no dependencies) to `~/.config/argus/bridge.js`. The bridge reads
+   the key from `~/.config/argus/key` when the app starts it and passes messages between the app and the Argus server.
+   The key is not written into the app's config.
 
    Only the `argus` entry is written; the rest of each file is left as it was. A config file that isn't valid JSON is
    left alone and reported.
 
 It sends nothing else anywhere and collects no telemetry. The whole script is [`bin/init.js`](bin/init.js), about
-300 lines with no dependencies. To see what it would do on your machine before it does it:
+330 lines with no dependencies. To see what it would do on your machine before it does it:
 
 ```bash
 npx argus-aml init --print
@@ -59,9 +65,14 @@ keeps the saved key: it never swaps a live key for a sandbox one.
 
 ## Any other MCP client
 
-Point it at `https://argus.unbackoffice.com/mcp` and send your key in the `X-API-Key` header. The Claude desktop app
-adds remote servers through its own Connectors settings rather than a config file, so this script can't set it up;
-use the URL there.
+Point it at `https://argus.unbackoffice.com/mcp` and send your key in the `X-API-Key` header. A client that can only
+start local programs can run `node ~/.config/argus/bridge.js` after `init`, as the Claude desktop app does.
+
+## The sandbox
+
+On a sandbox key, Sberbank and Wagner Group are screened against the real lists. The test names Sandbox Sanctioned,
+Sandbox PEP and Sandbox Possible give invented matches. Any other name is not searched at all, so "no match" for a
+real person on a sandbox key tells you nothing about them.
 
 ## Plain HTTP
 
@@ -69,7 +80,7 @@ use the URL there.
 curl https://argus.unbackoffice.com/v1/screen \
   -H "X-API-Key: $(cat ~/.config/argus/key)" \
   -H "Content-Type: application/json" \
-  -d '{"name": "Sandbox Sanctioned"}'
+  -d '{"name": "Sberbank"}'
 ```
 
 API reference: https://argus.unbackoffice.com/developers/reference

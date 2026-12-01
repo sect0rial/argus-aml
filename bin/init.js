@@ -11,10 +11,16 @@
 //        Codex         ~/.codex/config.toml
 //        Windsurf      ~/.codeium/windsurf/mcp_config.json
 //        Gemini CLI    ~/.gemini/settings.json
+//        Claude app    the app's claude_desktop_config.json, pointing at a copy of bin/bridge.js in ~/.config/argus
 // It sends nothing else anywhere and collects no telemetry. `--print` shows these steps without doing them.
 //
 // Your own key: `--key-stdin` asks for it without showing it (or reads it from a pipe), and ARGUS_API_KEY in the
 // environment works too. `--key ak_...` still works, but it leaves the key in your shell history.
+if (typeof fetch !== "function") {
+  console.error("✗ argus-aml needs Node.js 18 or newer, and this is Node " + process.versions.node + ".");
+  console.error("  Install the current LTS from https://nodejs.org, then run this again.");
+  process.exit(1);
+}
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -55,6 +61,21 @@ const API = apiBase();
 const MCP = API + "/mcp";
 const HOME = os.homedir();
 const KEY_FILE = path.join(HOME, ".config", "argus", "key");
+const BRIDGE_FILE = path.join(HOME, ".config", "argus", "bridge.js");
+
+// Where the Claude desktop app keeps its config, per platform.
+function claudeAppDir() {
+  if (process.platform === "darwin") return path.join(HOME, "Library", "Application Support", "Claude");
+  if (process.platform === "win32") return path.join(process.env.APPDATA || path.join(HOME, "AppData", "Roaming"), "Claude");
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, ".config"), "Claude");
+}
+
+// Copy the bridge next to the key, so the app runs a fixed local file (no npx, no network install at start-up).
+function installBridge() {
+  const text = fs.readFileSync(path.join(__dirname, "bridge.js"), "utf8");
+  writePrivate(BRIDGE_FILE, text);
+  return BRIDGE_FILE;
+}
 
 // A key goes into an HTTP header, JSON and TOML: printable ASCII only, no spaces, quotes or backslashes.
 const validKey = (key) => /^[\x21\x23-\x5b\x5d-\x7e]{8,256}$/.test(key);
@@ -211,6 +232,16 @@ const AGENTS = [
     add(key) { return writeJsonEntry(this.file, { serverUrl: MCP, headers: { "X-API-Key": key } }); },
   },
   {
+    name: "Claude desktop app",
+    file: path.join(claudeAppDir(), "claude_desktop_config.json"),
+    found() { return fs.existsSync(path.dirname(this.file)); },
+    touches: "`argus` entry in the Claude app's claude_desktop_config.json, running " + BRIDGE_FILE + " (the key stays in the key file)",
+    add() {
+      const env = API === DEFAULT_API ? undefined : { ARGUS_MCP_URL: MCP };
+      return writeJsonEntry(this.file, { command: process.execPath, args: [installBridge()], ...(env ? { env } : {}) });
+    },
+  },
+  {
     name: "Gemini CLI",
     file: path.join(HOME, ".gemini", "settings.json"),
     found() { return fs.existsSync(path.dirname(this.file)); },
@@ -278,18 +309,21 @@ async function main() {
   if (added.length) {
     ok("Argus tools added to " + added.join(", "));
     manualInstructions(file);
-    console.log("\nRestart your agent, then try:");
+    console.log("\n" + (added.includes("Claude desktop app") ? "Quit and reopen the Claude app (and restart any other agent), then try:"
+      : "Restart your agent, then try:"));
   } else {
     console.log("\nNo supported agent found on this machine.");
-    if (!onPath("claude")) {
-      console.log("  The Claude Code CLI isn't on your PATH (the Claude desktop app alone can't be set up by this script).");
-      console.log("  Install it with: npm install -g @anthropic-ai/claude-code   then run this again.");
-    }
+    console.log("  It looks for Claude Code, the Claude desktop app, Cursor, Codex, Windsurf and Gemini CLI.");
+    console.log("  Install one of them (the Claude app: https://claude.ai/download), then run this again.");
     manualInstructions(file);
     console.log("\nThen try:");
   }
-  console.log("  Screen Sandbox Sanctioned and tell me what happens next.");
-  if (!given) console.log("\nSandbox results are invented. Ask for a live key at " + API + "/developers");
+  console.log('  Screen "Sberbank" and tell me what happens next.');
+  if (!given) {
+    console.log("\nOn a sandbox key only Sberbank and Wagner Group are screened against the real lists. The test names");
+    console.log("Sandbox Sanctioned, Sandbox PEP and Sandbox Possible give invented matches, and any other name is not");
+    console.log("searched at all, so \"no match\" for it means nothing. Ask for a live key at " + API + "/developers");
+  }
 }
 
 main().catch((e) => fail("Something went wrong: " + (e && e.message ? e.message : e)));

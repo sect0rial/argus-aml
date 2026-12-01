@@ -125,3 +125,78 @@ test("another API address is refused unless it is https and explicitly allowed",
   const same = run(home(), ["init", "--print"], { env: { ARGUS_API_URL: "https://argus.unbackoffice.com/" } });
   assert.equal(same.code, 0);
 });
+
+const appConfig = (dir) => process.platform === "darwin"
+  ? path.join(dir, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+  : path.join(dir, ".config", "Claude", "claude_desktop_config.json");
+
+test("the Claude desktop app gets a bridge entry, and the key stays out of its config", { skip: process.platform === "win32" }, () => {
+  const dir = home(path.relative("/", path.dirname(appConfig("/"))));
+  fs.writeFileSync(appConfig(dir), JSON.stringify({ mcpServers: { other: { command: "x" } }, theme: "dark" }));
+  const r = run(dir, ["init"], { env: { ARGUS_API_KEY: KEY } });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /Argus tools added to Claude desktop app/);
+  assert.match(r.out, /Quit and reopen the Claude app/);
+  const raw = fs.readFileSync(appConfig(dir), "utf8");
+  assert.equal(raw.includes(KEY), false);
+  const cfg = JSON.parse(raw);
+  assert.equal(cfg.theme, "dark");
+  assert.deepEqual(cfg.mcpServers.other, { command: "x" });
+  const bridge = path.join(dir, ".config", "argus", "bridge.js");
+  assert.deepEqual(cfg.mcpServers.argus, { command: process.execPath, args: [bridge] });
+  assert.equal(fs.readFileSync(bridge, "utf8"), fs.readFileSync(path.join(__dirname, "..", "bin", "bridge.js"), "utf8"));
+  if (posix) assert.equal(mode(bridge), 0o600);
+});
+
+test("the closing lines name the page's example and say what a sandbox key searches", () => {
+  const r = run(home(), ["init"], { env: { ARGUS_API_KEY: KEY } });
+  assert.match(r.out, /Screen "Sberbank" and tell me what happens next\./);
+  assert.match(r.out, /No supported agent found/);
+});
+
+test("the bridge passes messages to the server with the key, and answers back, JSON or SSE", async () => {
+  const http = require("http");
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const msg = JSON.parse(body);
+      seen.push({ key: req.headers["x-api-key"], session: req.headers["mcp-session-id"], proto: req.headers["mcp-protocol-version"], method: msg.method });
+      if (msg.method === "initialize") {
+        res.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": "s1" });
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18" } }));
+      }
+      if (!("id" in msg)) { res.writeHead(202); return res.end(); }
+      if (msg.method === "fail") { res.writeHead(401, { "Content-Type": "application/json" }); return res.end('{"detail":"bad key"}'); }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end("event: message\ndata: " + JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [] } }) + "\n\n");
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const dir = home(".config/argus");
+  fs.writeFileSync(keyFile(dir), KEY + "\n");
+  const { spawn } = require("child_process");
+  const p = spawn(process.execPath, [path.join(__dirname, "..", "bin", "bridge.js")], {
+    env: { PATH: "/usr/bin:/bin", HOME: dir, USERPROFILE: dir, ARGUS_MCP_URL: "http://127.0.0.1:" + server.address().port + "/mcp" },
+  });
+  let out = "";
+  p.stdout.on("data", (c) => { out += c; });
+  p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+  p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
+  p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "fail" }) + "\n");
+  const deadline = Date.now() + 5000;
+  while (out.trim().split("\n").filter(Boolean).length < 3 && Date.now() < deadline) await new Promise((ok) => setTimeout(ok, 20));
+  p.kill();
+  server.close();
+  const lines = out.trim().split("\n").map((l) => JSON.parse(l));
+  const byId = Object.fromEntries(lines.map((m) => [m.id, m]));
+  assert.equal(byId[1].result.protocolVersion, "2025-06-18");
+  assert.deepEqual(byId[2].result, { tools: [] });
+  assert.match(byId[3].error.message, /HTTP 401: bad key/);
+  assert.equal(lines.length, 3);
+  assert.ok(seen.every((s) => s.key === KEY));
+  assert.equal(seen.find((s) => s.method === "tools/list").session, "s1");
+  assert.equal(seen.find((s) => s.method === "tools/list").proto, "2025-06-18");
+});
