@@ -143,7 +143,8 @@ test("the Claude desktop app gets a bridge entry, and the key stays out of its c
   assert.equal(cfg.theme, "dark");
   assert.deepEqual(cfg.mcpServers.other, { command: "x" });
   const bridge = path.join(dir, ".config", "argus", "bridge.js");
-  assert.deepEqual(cfg.mcpServers.argus, { command: process.execPath, args: [bridge] });
+  assert.deepEqual(cfg.mcpServers.argus.args, [bridge]);
+  assert.equal(fs.realpathSync(cfg.mcpServers.argus.command), fs.realpathSync(process.execPath));
   assert.equal(fs.readFileSync(bridge, "utf8"), fs.readFileSync(path.join(__dirname, "..", "bin", "bridge.js"), "utf8"));
   if (posix) assert.equal(mode(bridge), 0o600);
 });
@@ -199,4 +200,13 @@ test("the bridge passes messages to the server with the key, and answers back, J
   assert.ok(seen.every((s) => s.key === KEY));
   assert.equal(seen.find((s) => s.method === "tools/list").session, "s1");
   assert.equal(seen.find((s) => s.method === "tools/list").proto, "2025-06-18");
+});
+
+test("the Claude app entry uses the node on PATH when it is this node, not a versioned path", { skip: process.platform === "win32" }, () => {
+  const dir = home(path.relative("/", path.dirname(appConfig("/"))), "bin");
+  fs.symlinkSync(process.execPath, path.join(dir, "bin", "node"));
+  const r = run(dir, ["init"], { env: { ARGUS_API_KEY: KEY, PATH: path.join(dir, "bin") + ":/usr/bin:/bin" } });
+  assert.equal(r.code, 0, r.all);
+  const cfg = JSON.parse(fs.readFileSync(appConfig(dir), "utf8"));
+  assert.equal(cfg.mcpServers.argus.command, path.join(dir, "bin", "node"));
 });

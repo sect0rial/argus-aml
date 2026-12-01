@@ -70,6 +70,18 @@ function claudeAppDir() {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, ".config"), "Claude");
 }
 
+// The node the app should start. process.execPath is the resolved binary, which for Homebrew or nvm is a versioned
+// path that an upgrade deletes. The `node` on PATH (e.g. /opt/homebrew/bin/node) survives upgrades: use it when it is
+// the same program as the one running now.
+function stableNode() {
+  const r = spawnSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8" });
+  const found = r.status === 0 ? String(r.stdout || "").split(/\r?\n/)[0].trim() : "";
+  try {
+    if (found && path.isAbsolute(found) && fs.realpathSync(found) === fs.realpathSync(process.execPath)) return found;
+  } catch (e) { /* fall back */ }
+  return process.execPath;
+}
+
 // Copy the bridge next to the key, so the app runs a fixed local file (no npx, no network install at start-up).
 function installBridge() {
   const text = fs.readFileSync(path.join(__dirname, "bridge.js"), "utf8");
@@ -238,7 +250,7 @@ const AGENTS = [
     touches: "`argus` entry in the Claude app's claude_desktop_config.json, running " + BRIDGE_FILE + " (the key stays in the key file)",
     add() {
       const env = API === DEFAULT_API ? undefined : { ARGUS_MCP_URL: MCP };
-      return writeJsonEntry(this.file, { command: process.execPath, args: [installBridge()], ...(env ? { env } : {}) });
+      return writeJsonEntry(this.file, { command: stableNode(), args: [installBridge()], ...(env ? { env } : {}) });
     },
   },
   {
