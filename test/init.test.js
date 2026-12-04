@@ -210,3 +210,122 @@ test("the Claude app entry uses the node on PATH when it is this node, not a ver
   const cfg = JSON.parse(fs.readFileSync(appConfig(dir), "utf8"));
   assert.equal(cfg.mcpServers.argus.command, path.join(dir, "bin", "node"));
 });
+
+// ---- --login: a fake Argus on this machine stands in for the sign-in endpoints
+const http = require("http");
+const { spawn } = require("child_process");
+
+function fakeArgus(handler) {
+  const seen = { starts: 0, polls: 0, bodies: [] };
+  const srv = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const reply = (status, obj) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
+      if (req.method === "POST" && req.url === "/v1/founder/device") {
+        seen.starts++;
+        return reply(200, { device_code: "dev_" + "x".repeat(40), user_code: "BCDF-GHJK", interval: 1, expires_in: 600,
+          verification_uri_complete: "http://evil.example/&calc.exe" });
+      }
+      if (req.method === "POST" && req.url === "/v1/founder/device/poll") {
+        seen.polls++;
+        seen.bodies.push(body);
+        return handler(seen, reply);
+      }
+      reply(404, {});
+    });
+  });
+  return new Promise((resolve) => srv.listen(0, "127.0.0.1", () => resolve({ srv, seen, url: "http://127.0.0.1:" + srv.address().port })));
+}
+
+function runAsync(dir, args, env) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [INIT, ...args], {
+      env: { PATH: "/usr/bin:/bin", HOME: dir, USERPROFILE: dir, ARGUS_ALLOW_CUSTOM_URL: "1", ARGUS_NO_BROWSER: "1", ...env },
+    });
+    let out = "", err = "";
+    p.stdout.on("data", (c) => { out += c; });
+    p.stderr.on("data", (c) => { err += c; });
+    p.stdin.end();
+    p.on("close", (code) => resolve({ code, out, err, all: out + err }));
+  });
+}
+
+const LIVE = "ak_live_key_from_the_sign_in_0123456789";
+const loginFile = (dir) => path.join(dir, ".config", "argus", "login.json");
+
+test("--login: shows the code, waits for the sign-in, saves the live key and never prints it", async () => {
+  const { srv, seen, url } = await fakeArgus((s, reply) =>
+    s.polls < 2 ? reply(202, { status: "pending" }) : reply(200, { status: "ready", api_key: LIVE, email: "jo@acme.com", replaced: false }));
+  try {
+    const dir = home(".cursor");
+    const r = await runAsync(dir, ["init", "--login"], { ARGUS_API_URL: url });
+    assert.equal(r.code, 0, r.all);
+    assert.match(r.out, /code BCDF-GHJK/);
+    assert.match(r.out, new RegExp(url.replace(/[.]/g, "\\.") + "/founders/device\\?code=BCDF-GHJK"));   // built here, not the server's URL
+    assert.equal(r.all.includes("evil.example"), false);
+    assert.match(r.out, /✓ Signed in as jo@acme\.com/);
+    assert.match(r.out, /✓ Live key saved to /);
+    assert.equal(r.all.includes(LIVE), false);
+    assert.equal(r.all.includes("Sandbox key"), false);
+    assert.equal(fs.readFileSync(keyFile(dir), "utf8"), LIVE + "\n");
+    assert.equal(fs.existsSync(loginFile(dir)), false);
+    assert.equal(seen.starts, 1);
+    assert.equal(JSON.parse(seen.bodies[0]).device_code, "dev_" + "x".repeat(40));
+    const cursor = JSON.parse(fs.readFileSync(path.join(dir, ".cursor", "mcp.json"), "utf8"));
+    assert.equal(cursor.mcpServers.argus.headers["X-API-Key"], LIVE);
+  } finally {
+    srv.close();
+  }
+});
+
+test("--login: when the wait runs out it keeps the sign-in, and the next run carries on with the same one", async () => {
+  let ready = false;
+  const { srv, seen, url } = await fakeArgus((s, reply) =>
+    ready ? reply(200, { status: "ready", api_key: LIVE, email: "jo@acme.com", replaced: true }) : reply(202, { status: "pending" }));
+  try {
+    const dir = home();
+    const r1 = await runAsync(dir, ["init", "--login"], { ARGUS_API_URL: url, ARGUS_LOGIN_WAIT_SECONDS: "0" });
+    assert.equal(r1.code, 3, r1.all);
+    assert.match(r1.out, /Still waiting for you to sign in\. When you have, run this same command again/);
+    assert.equal(fs.existsSync(loginFile(dir)), true);
+    if (posix) assert.equal(mode(loginFile(dir)), 0o600);
+    assert.equal(fs.existsSync(keyFile(dir)), false);
+    ready = true;
+    const r2 = await runAsync(dir, ["init", "--login"], { ARGUS_API_URL: url });
+    assert.equal(r2.code, 0, r2.all);
+    assert.match(r2.out, /Still waiting for you to sign in, code BCDF-GHJK/);
+    assert.match(r2.out, /earlier key was replaced/);
+    assert.equal(seen.starts, 1);                                  // the second run did not start a new sign-in
+    assert.equal(fs.readFileSync(keyFile(dir), "utf8"), LIVE + "\n");
+    assert.equal(fs.existsSync(loginFile(dir)), false);
+  } finally {
+    srv.close();
+  }
+});
+
+test("--login: a refused sign-in says why, saves nothing and forgets the sign-in", async () => {
+  const { srv, url } = await fakeArgus((s, reply) =>
+    reply(403, { status: "denied", reason: "cancelled", detail: "You closed the sign-in." }));
+  try {
+    const dir = home();
+    const r = await runAsync(dir, ["init", "--login"], { ARGUS_API_URL: url });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /✗ You closed the sign-in\./);
+    assert.equal(fs.existsSync(keyFile(dir)), false);
+    assert.equal(fs.existsSync(loginFile(dir)), false);
+  } finally {
+    srv.close();
+  }
+});
+
+test("--login with a key is refused, and --print --login only describes the sign-in", () => {
+  const dir = home();
+  const r = run(dir, ["init", "--login", "--key", KEY]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Use --login or a key, not both/);
+  const p = run(dir, ["init", "--login", "--print"]);
+  assert.equal(p.code, 0, p.all);
+  assert.match(p.out, /\/v1\/founder\/device, open the sign-in page in your browser/);
+  assert.equal(fs.existsSync(loginFile(dir)), false);
+});

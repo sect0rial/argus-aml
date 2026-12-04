@@ -16,6 +16,8 @@ Exactly this, and nothing else:
 
 1. **One request** to `POST https://argus.unbackoffice.com/v1/founder/sandbox-key` to create a sandbox key.
    No account, no email, no personal data. Skipped when you give it a key or one is already saved.
+   With `--login` instead (see [Going live](#going-live)): `POST /v1/founder/device`, your browser opens the sign-in
+   page, and `POST /v1/founder/device/poll` every few seconds until you have signed in.
 2. **Writes one file**, `~/.config/argus/key`, with mode 600 so only you can read it.
 3. **Adds the Argus server** to the agents it finds on this machine, and only those:
 
@@ -37,7 +39,7 @@ Exactly this, and nothing else:
    left alone and reported.
 
 It sends nothing else anywhere and collects no telemetry. The whole script is [`bin/init.js`](bin/init.js), about
-330 lines with no dependencies. To see what it would do on your machine before it does it:
+450 lines with no dependencies. To see what it would do on your machine before it does it:
 
 ```bash
 npx argus-aml init --print
@@ -45,7 +47,23 @@ npx argus-aml init --print
 
 ## Going live
 
-When Daertho issues your live key, run:
+Sign in and get your live key in one step:
+
+```bash
+npx argus-aml init --login
+```
+
+It prints a code and opens `argus.unbackoffice.com/founders/device` in your browser. Check the page shows the same
+code, then sign in with Google, GitHub or Microsoft. Your live key comes back to the script, which saves it and sets up
+your agents as above. The key is never printed, never shown in the browser and never emailed. One key per person: if
+you already have one, signing in this way replaces it (same allowance, same end date) and the old one stops working.
+
+The script waits about 100 seconds. If you haven't finished signing in by then it stops and says so; run the same
+command again and it carries on with the same sign-in (it keeps that in `~/.config/argus/login.json`, readable only by
+you, until the sign-in ends). `ARGUS_LOGIN_WAIT_SECONDS` changes the wait, and `ARGUS_NO_BROWSER=1` prints the link
+without opening it. An AI agent can run this for you: paste the setup prompt from daertho.com into it.
+
+If Daertho gave you a key another way, run:
 
 ```bash
 npx argus-aml init --key-stdin
